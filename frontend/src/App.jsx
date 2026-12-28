@@ -1,55 +1,168 @@
-import { useState } from 'react'
-import { api } from './api'
-import Dashboard from './Dashboard.jsx'
-import Students from './Students.jsx'
-import Manage from './Manage.jsx'
-
-const ROLES = { iti_admin: 'ITI Administrator', district_officer: 'District Skill Training Officer', super_admin: 'Super Administrator' }
-const PAGES = { iti_admin: ['Dashboard', 'Students'], district_officer: ['Dashboard', 'Students'], super_admin: ['Dashboard', 'ITIs', 'Users'] }
+import React, { useCallback, useEffect, useState } from "react";
+import { api } from "./api/client.js";
+import { useAuth } from "./context/AuthContext.jsx";
+import { useToast } from "./context/ToastContext.jsx";
+import Sidebar from "./components/Sidebar.jsx";
+import Topbar from "./components/Topbar.jsx";
+import LoginPage from "./pages/LoginPage.jsx";
+import DashboardPage from "./pages/DashboardPage.jsx";
+import ApprovalsPage from "./pages/ApprovalsPage.jsx";
+import BeneficiariesPage from "./pages/BeneficiariesPage.jsx";
+import ItiComparisonPage from "./pages/ItiComparisonPage.jsx";
+import ReportsPage from "./pages/ReportsPage.jsx";
+import AuditLogPage from "./pages/AuditLogPage.jsx";
+import ItiManagementPage from "./pages/ItiManagementPage.jsx";
+import UserManagementPage from "./pages/UserManagementPage.jsx";
+import ProfilePage from "./pages/ProfilePage.jsx";
 
 export default function App() {
-  const [user, setUser] = useState(JSON.parse(sessionStorage.user || 'null'))
-  const [page, setPage] = useState('Dashboard')
-  const [note, setNote] = useState(null)
-  const [busy, setBusy] = useState(false)
-  const notify = (text, bad) => { setNote({ text, bad }); setTimeout(() => setNote(null), 3500) }
+  const { user, loading, logout } = useAuth();
+  const toast = useToast();
+  const [activePage, setActivePage] = useState("dashboard");
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [createTrigger, setCreateTrigger] = useState(0);
+  const [notifications, setNotifications] = useState({
+    pending_count: 0,
+    approved_count: 0,
+    hold_count: 0,
+    pending_preview: [],
+  });
 
-  async function login(e) {
-    e.preventDefault(); setBusy(true)
+  const refreshNotifications = useCallback(async () => {
+    if (!user) return;
     try {
-      const data = await api('/login', 'POST', Object.fromEntries(new FormData(e.target)))
-      sessionStorage.token = data.token; sessionStorage.user = JSON.stringify(data.user)
-      setUser(data.user); setPage('Dashboard')
-    } catch (err) { notify(err.message, true) }
-    setBusy(false)
-  }
-  const toast = note && <div role="status" className={note.bad ? 'toast bad' : 'toast'}>{note.text}</div>
+      const res = await api.get("/audit-logs/notifications");
+      setNotifications(res);
+    } catch {
+      // silent refresh failure
+    }
+  }, [user]);
 
-  if (!user) return (
-    <main className="login">
-      <section><h1>ITI ConnectX</h1><p>One shared register of SC/ST trainees across the district’s Industrial Training Institutes.</p></section>
-      <form onSubmit={login}>
-        <h2>Log in</h2>
-        <label>Username<input name="username" required autoComplete="username" /></label>
-        <label>Password<input name="password" type="password" required autoComplete="current-password" /></label>
-        <button disabled={busy}>{busy ? 'Logging in…' : 'Log in'}</button>
-      </form>
-      {toast}
-    </main>)
+  const handleQueueChanged = useCallback((res) => {
+    if (res) setNotifications(res);
+  }, []);
+
+  useEffect(() => {
+    refreshNotifications();
+  }, [refreshNotifications, activePage]);
+
+  if (loading) {
+    return (
+      <div className="loading-screen">
+        <div className="spinner" />
+        <p style={{ fontWeight: 500 }}>Loading ITI ConnectX...</p>
+      </div>
+    );
+  }
+
+  if (!user) {
+    return <LoginPage />;
+  }
+
+  const isSuperAdmin = user.role === "super_admin";
+  const isItiAdmin = user.role === "iti_admin";
+
+  const handleNavigate = (page) => {
+    if ((page === "itis" || page === "users") && !isSuperAdmin) {
+      toast.error("Access denied. Super Administrator role required.");
+      return;
+    }
+    if (page === "comparison" && isItiAdmin) {
+      toast.error("Cross-ITI comparison is restricted to District Officers and Super Admins.");
+      return;
+    }
+    setActivePage(page);
+  };
+
+  const handleQuickAdd = () => {
+    setActivePage("beneficiaries");
+    setCreateTrigger((n) => n + 1);
+  };
+
+  const handleLogout = async () => {
+    await logout();
+    setActivePage("dashboard");
+    setNotifications({ pending_count: 0, approved_count: 0, hold_count: 0, pending_preview: [] });
+    toast.info("You have been signed out.");
+  };
+
+  const renderPage = () => {
+    switch (activePage) {
+      case "approvals":
+        return (
+          <ApprovalsPage
+            user={user}
+            onQueueChanged={handleQueueChanged}
+          />
+        );
+      case "beneficiaries":
+        return <BeneficiariesPage user={user} openCreateTrigger={createTrigger} />;
+      case "comparison":
+        return !isItiAdmin ? (
+          <ItiComparisonPage />
+        ) : (
+          <DashboardPage user={user} onNavigate={handleNavigate} onQuickAdd={handleQuickAdd} />
+        );
+      case "reports":
+        return <ReportsPage user={user} />;
+      case "audit":
+        return <AuditLogPage user={user} />;
+      case "itis":
+        return isSuperAdmin ? (
+          <ItiManagementPage />
+        ) : (
+          <DashboardPage user={user} onNavigate={handleNavigate} onQuickAdd={handleQuickAdd} />
+        );
+      case "users":
+        return isSuperAdmin ? (
+          <UserManagementPage currentUser={user} />
+        ) : (
+          <DashboardPage user={user} onNavigate={handleNavigate} onQuickAdd={handleQuickAdd} />
+        );
+      case "profile":
+        return <ProfilePage user={user} />;
+      case "dashboard":
+      default:
+        return (
+          <DashboardPage
+            user={user}
+            onNavigate={handleNavigate}
+            onQuickAdd={handleQuickAdd}
+          />
+        );
+    }
+  };
 
   return (
-    <div className="shell">
-      <nav>
-        <strong>ITI ConnectX</strong>
-        {PAGES[user.role].map(p => <button key={p} className={p === page ? 'on' : ''} onClick={() => setPage(p)}>{p}</button>)}
-        <button className="out" onClick={() => { sessionStorage.clear(); setUser(null) }}>Log out</button>
-      </nav>
-      <main>
-        <header><h1>{page}</h1><span>{ROLES[user.role]}: {user.username}</span></header>
-        {page === 'Dashboard' && <Dashboard user={user} notify={notify} />}
-        {page === 'Students' && <Students user={user} notify={notify} />}
-        {(page === 'ITIs' || page === 'Users') && <Manage key={page} type={page} notify={notify} />}
-      </main>
-      {toast}
-    </div>)
+    <div className="app-shell">
+      <Sidebar
+        user={user}
+        activePage={activePage}
+        pendingCount={notifications.pending_count || 0}
+        onNavigate={handleNavigate}
+        onLogout={handleLogout}
+        open={sidebarOpen}
+        onClose={() => setSidebarOpen(false)}
+      />
+      <div className="main-area">
+        <Topbar
+          user={user}
+          activePage={activePage}
+          notifications={notifications}
+          onOpenMenu={() => setSidebarOpen(true)}
+          onOpenProfile={() => handleNavigate("profile")}
+          onOpenApprovals={() => handleNavigate("approvals")}
+        />
+        <main className="page-content">{renderPage()}</main>
+        <footer className="app-footer">
+          <span>
+            <strong>ITI ConnectX</strong> · Unified Beneficiary Intelligence &amp; Management Platform (KKH-37)
+          </span>
+          <span>
+            Connected to centralised MySQL database · Fictional demonstration data
+          </span>
+        </footer>
+      </div>
+    </div>
+  );
 }
